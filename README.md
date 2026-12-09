@@ -50,7 +50,7 @@ On a shared server set `AGENT_ALLOWED_TARGETS=["github"]`: the local target writ
 Prints the analysis, the diff that *would* be delivered, the cost and the number of turns.
 
 ## Skills
-Put your skills in [DB/skills/](../skills/README.md) and enable them per role in `.env`
+Put your skills in [skills/](skills/README.md) and enable them per role in `.env`
 (`AGENT_ANALYST_SKILLS`, `AGENT_CODER_SKILLS`, `AGENT_JUDGE_SKILLS`, `AGENT_SKILLS_MODE=inject|native`).
 
 ## Safety
@@ -71,3 +71,6 @@ LIVE_GITHUB_OK=1 .venv/bin/python -m pytest -m live_github   # opens a real PR: 
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
 The pipeline tests run twice, once per target (the `target` fixture in `tests/conftest.py`).
+
+## Sample project
+`SQL_Music_Store_Analysis/` is the PostgreSQL project used for live testing (point `AGENT_WORKSPACE` at a copy of it; `scripts/reset_sandbox.sh` makes one). `skills/` holds the demo skills `sql-style` and `review-checklist`.

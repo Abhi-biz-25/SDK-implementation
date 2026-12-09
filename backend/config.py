@@ -79,8 +79,8 @@ class Settings(BaseSettings):
     # "none" pushes nothing (the diff is returned in `proposed_patch`).
     AGENT_PR_ON_FAILED_VALIDATION: Literal["draft", "none"] = "draft"
 
-    # ---- Skills (see ../skills/README.md) ---------------------------------------------------------------
-    AGENT_SKILLS_DIR: Path = ROOT_PATH.parent / "skills"  # shared folder next to this project: DB/skills
+    # ---- Skills (see skills/README.md) ---------------------------------------------------------------
+    AGENT_SKILLS_DIR: Path = ROOT_PATH / "skills"
     AGENT_SKILLS_MODE: Literal["inject", "native"] = "inject"
     AGENT_ANALYST_SKILLS: list[str] = []
     AGENT_CODER_SKILLS: list[str] = []
