@@ -1,0 +1,108 @@
+"""Download a snapshot of the target GitHub repo so the agents read exactly the code they will edit.
+
+The snapshot is the repo at AGENT_PR_BASE, cached on disk by commit SHA: the first run after `main` moves
+downloads it, later runs reuse it. Uses the GitHub client (github_api.py), read-only.
+"""
+
+import io
+import shutil
+import zipfile
+from pathlib import Path
+
+from config import settings
+from helpers.log import get_logger
+
+from agent.github_api import get_client
+
+logger = get_logger(__name__)
+
+MAX_FILES = 20_000
+MAX_UNCOMPRESSED_BYTES = 150 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 80 * 1024 * 1024
+KEEP_SNAPSHOTS = 3
+
+
+def extract_zip(data: bytes, dest: Path) -> int:
+    """Extract a GitHub zipball into `dest`, dropping its top-level folder. Returns the file count.
+
+    Refuses path traversal, skips symlinks, and enforces size limits. The data is untrusted.
+    """
+    tmp = dest.with_name(dest.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    root = tmp.resolve()
+    count = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            infos = z.infolist()
+            if len(infos) > MAX_FILES or sum(i.file_size for i in infos) > MAX_UNCOMPRESSED_BYTES:
+                raise ValueError("snapshot is too large")
+            for info in infos:
+                parts = Path(info.filename).parts[1:]  # drop "<owner>-<repo>-<sha>/"
+                if not parts or info.is_dir():
+                    continue
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:  # symlink
+                    continue
+                target = root.joinpath(*parts).resolve()
+                if not target.is_relative_to(root):
+                    raise ValueError("unsafe path in archive")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(z.read(info))
+                count += 1
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    shutil.rmtree(dest, ignore_errors=True)
+    tmp.rename(dest)
+    return count
+
+
+def _marker(dest: Path) -> Path:
+    return dest.with_name(dest.name + ".complete")  # outside the snapshot, so agents never see it
+
+
+def _prune(cache: Path, keep: Path) -> None:
+    snaps = sorted(
+        (p for p in cache.iterdir() if p.is_dir() and not p.name.endswith(".tmp")),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for old in [p for p in snaps if p != keep][KEEP_SNAPSHOTS - 1 :]:
+        shutil.rmtree(old, ignore_errors=True)
+        _marker(old).unlink(missing_ok=True)
+
+
+async def prepare_workspace(allow_local_fallback: bool = True) -> tuple[Path, str]:
+    """Return (folder the agents read from, human-readable source label).
+
+    Falls back to the local checkout (AGENT_WORKSPACE) if the snapshot is disabled or cannot be fetched, unless
+    `allow_local_fallback` is False (the github target must never silently read local code): then it raises.
+    """
+    local = (settings.AGENT_WORKSPACE, "local checkout")
+    gh = get_client()
+    if not (settings.AGENT_SNAPSHOT_ENABLED and gh):
+        if not allow_local_fallback:
+            raise RuntimeError("github target needs GITHUB_PERSONAL_ACCESS_TOKEN and AGENT_SNAPSHOT_ENABLED=true")
+        return local
+    try:
+        sha = await gh.head_sha(settings.AGENT_PR_BASE)
+        cache = settings.AGENT_SNAPSHOT_DIR
+        cache.mkdir(parents=True, exist_ok=True)
+        dest = cache / f"{gh.owner}__{gh.repo}__{sha[:12]}"
+        label = f"github:{gh.owner}/{gh.repo}@{sha[:7]}"
+        if dest.is_dir() and _marker(dest).exists():
+            return dest, label
+        logger.info("downloading snapshot of %s/%s@%s", gh.owner, gh.repo, sha[:7])
+        data = await gh.download_zip(sha)
+        if len(data) > MAX_DOWNLOAD_BYTES:
+            raise ValueError("snapshot download is too large")
+        n = extract_zip(data, dest)
+        _marker(dest).touch()
+        _prune(cache, dest)
+        logger.info("snapshot ready: %d files at %s", n, dest.name)
+        return dest, label
+    except Exception as e:  # noqa: BLE001 - never block a run because the snapshot failed
+        if not allow_local_fallback:
+            raise RuntimeError(f"could not fetch the GitHub snapshot ({type(e).__name__}: {e})") from e
+        logger.warning("snapshot unavailable, using the local checkout instead: %s", type(e).__name__)
+        return local
